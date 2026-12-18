@@ -3,8 +3,12 @@ Module: object_detector.py
 Step 6: Object Detection using YOLOv8 (ultralytics)
 Returns bounding boxes and object labels for furniture/room objects.
 """
+import threading
 import cv2
 import numpy as np
+
+_YOLO_LOCK = threading.Lock()
+_YOLO_MODEL = None
 
 # Furniture-relevant COCO classes
 FURNITURE_CLASSES = {
@@ -16,14 +20,23 @@ FURNITURE_CLASSES = {
 }
 
 
+def _get_yolo_model():
+    """Load and cache YOLOv8 model once."""
+    global _YOLO_MODEL
+    with _YOLO_LOCK:
+        if _YOLO_MODEL is None:
+            from ultralytics import YOLO
+            _YOLO_MODEL = YOLO('yolov8n.pt')
+        return _YOLO_MODEL
+
+
 def detect_objects(preprocessed_frames: list) -> list:
     """
     Detect furniture and room objects using YOLOv8.
     Falls back to mock detections if YOLO not available.
     """
     try:
-        from ultralytics import YOLO
-        model = YOLO('yolov8n.pt')
+        model = _get_yolo_model()
         all_detections = []
         for frame_data in preprocessed_frames[:3]:
             img = frame_data['original']

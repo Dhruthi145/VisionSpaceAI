@@ -1631,20 +1631,6 @@
     }
     async function doLogout() { await fetch('/api/auth/logout', { method: 'POST' }); location.reload(); }
 
-    // ── ACTIVITY ──
-    async function openActivity() {
-      $('activityModal').classList.add('open');
-      const r = await fetch('/api/designs/history'); const d = await r.json();
-      const list = $('actList'); list.innerHTML = '';
-      if (!d.designs || d.designs.length === 0) { list.innerHTML = '<p style="text-align:center;color:var(--text-light);padding:20px;">No designs yet.</p>'; return; }
-      d.designs.forEach(x => {
-        const item = document.createElement('div'); item.className = 'act-item';
-        const date = new Date(x.created_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-        item.innerHTML = `<div class="act-item-header"><span class="act-date">${date}</span><span class="act-walls">${x.wall_count} Walls</span></div><div class="act-prompt">${x.prompt}</div>`;
-        list.appendChild(item);
-      });
-    }
-
     // ── NAVIGATION & STEPS ──
     async function goToStep(n) {
       // Step visibility
@@ -1681,20 +1667,25 @@
         uc.style.display = 'none';
         rc.style.display = 'block';
         const vp = $('vprev');
-        if (vp) {
+        const hasVideo = $('vidPlayer') && $('vidPlayer').getAttribute('src');
+        if (vp && hasVideo) {
           vp.style.display = 'block';
           rc.insertBefore(vp, rc.querySelector('.prompt-box'));
+        } else if (vp) {
+          vp.style.display = 'none';
         }
       }
     }
 
     // ── UPLOAD ──
     function handleFile(f) {
+      if (!f) return;
       const player = $('vidPlayer');
       player.src = URL.createObjectURL(f);
       $('vprev').style.display = 'block';
       $('genBtn').disabled = true;
       $('uprog').style.display = 'block';
+      $('uprogFill').style.width = '0%';
 
       const fd = new FormData();
       fd.append('video', f);
@@ -1707,21 +1698,33 @@
         }
       };
       x.onload = () => {
-        const d = JSON.parse(x.responseText);
-        if (x.status === 200) {
+        $('uprog').style.display = 'none';
+        let d = {};
+        try { d = JSON.parse(x.responseText); } catch (_) { }
+        if (x.status === 200 && d.video_id) {
           upId = d.video_id;
           $('genBtn').disabled = false;
-          $('uprog').style.display = 'none';
           $('nextStepWrap').style.display = 'block';
           showToast("Video ready! Click Next to continue.");
         } else {
-          showToast(d.error, true);
+          showToast(d.error || "Upload failed.", true);
         }
+      };
+      x.onerror = () => {
+        $('uprog').style.display = 'none';
+        showToast("Upload failed. Check server connection.", true);
       };
       x.send(fd);
     }
     $('dropZone').onclick = () => $('vidInput').click();
-    $('vidInput').onchange = () => handleFile($('vidInput').files[0]);
+    $('vidInput').onchange = () => { if ($('vidInput').files[0]) handleFile($('vidInput').files[0]); };
+    $('dropZone').addEventListener('dragover', e => { e.preventDefault(); $('dropZone').style.borderColor = 'var(--maroon)'; });
+    $('dropZone').addEventListener('dragleave', () => { $('dropZone').style.borderColor = ''; });
+    $('dropZone').addEventListener('drop', e => {
+      e.preventDefault();
+      $('dropZone').style.borderColor = '';
+      if (e.dataTransfer && e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]);
+    });
 
     // ── LOADER ──
     const STEPS = ['Analyzing room structure...', 'Segmenting walls and surfaces...', 'Optimizing lighting maps...', 'Identifying furniture & decor...', 'Running high-res feature extraction...', 'Encoding design preferences...', 'Fusing visual & text tokens...', 'Constructing AI design instructions...', 'Refining wall paint & textures...', 'Generating photorealistic design...', 'Finalizing gallery...'];
@@ -1752,6 +1755,8 @@
           i++;
           sub.textContent = STEPS[i];
           pct.textContent = getDots(i);
+        } else {
+          sub.textContent = "Generating AI renders — please wait (1–2 min on CPU)...";
         }
       }, 2500);
     }
@@ -1764,6 +1769,7 @@
     function renderResults(d) {
       $('resultsCard').style.display = 'block';
       $('promptTxt').textContent = d.prompt;
+      $('dlBtn').href = '/download/' + d.session_id;
       const cg = $('compGrid'); cg.innerHTML = '';
 
       d.after_images.forEach((img, i) => {
@@ -1806,6 +1812,11 @@
 
     // ── GENERATE ──
     async function doGenerate() {
+      if (!upId) {
+        showToast("Please upload a room video first.", true);
+        goToStep(1);
+        return;
+      }
       startLoader();
       $('genBtn').disabled = true;
       const fd = new FormData();
@@ -1825,23 +1836,32 @@
 
       try {
         const r = await fetch('/process', { method: 'POST', body: fd });
+        let d = {};
+        try { d = await r.json(); } catch (_) { }
+
+        if (!r.ok || d.error || !d.after_images || d.after_images.length === 0) {
+          stopLoader();
+          $('genBtn').disabled = false;
+          showToast(d.error || "Generation failed. Please try again.", true);
+          return;
+        }
 
         // Output received! Fill the final extra dot and show for 1 sec before rendering
         $('genPct').textContent = getDots(STEPS.length);
         $('loaderSub').textContent = "Rendering complete! Preparing designs...";
-        await new Promise(res => setTimeout(res, 1000));
+        await new Promise(res => setTimeout(res, 600));
 
-        const d = await r.json();
         stopLoader();
         $('genBtn').disabled = false;
 
-        if (d.error) { showToast(d.error, true); return; }
         if (currentUser) {
-          fetch('/api/designs/save', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ session_id: d.session_id, prompt: d.prompt, wall_count: d.wall_count })
-          });
+          try {
+            await fetch('/api/designs/save', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ session_id: d.session_id, prompt: d.prompt, wall_count: d.wall_count })
+            });
+          } catch (_) { }
         }
         renderResults(d);
         goToStep(3);

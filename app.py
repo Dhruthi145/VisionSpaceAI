@@ -1,6 +1,6 @@
 from flask import Flask, render_template, request, jsonify, send_file, url_for
 from werkzeug.exceptions import RequestEntityTooLarge
-import os, uuid, zipfile, io, traceback, logging
+import os, uuid, zipfile, io, shutil, traceback, logging
 from auth import auth_bp, init_db
 #python 3.14.3
 
@@ -26,13 +26,14 @@ app.config['MAX_CONTENT_LENGTH'] = 500 * 1024 * 1024
 
 os.makedirs('uploads', exist_ok=True)
 os.makedirs('static/outputs', exist_ok=True)
+init_db()
 
 ALLOWED = {'.mp4', '.mov', '.avi', '.webm', '.mkv', '.m4v', '.flv', '.wmv'}
 
 
 def cors(r):
     r.headers['Access-Control-Allow-Origin'] = '*'
-    r.headers['Access-Control-Allow-Headers'] = 'Content-Type'
+    r.headers['Access-Control-Allow-Headers'] = 'Content-Type, X-Auth-Token'
     r.headers['Access-Control-Allow-Methods'] = 'GET,POST,OPTIONS'
     return r
 
@@ -122,8 +123,8 @@ def process():
         'flooring':      data.get('flooring',       'keep_existing'),
         'add_plants':    data.get('add_plants',     'none'),
         'ceiling_style': data.get('ceiling_style',  'standard_white'),
-        'budget':        float(data.get('budget',   5000)),
-
+        'budget':        float(data.get('budget') or 5000),
+        'custom_notes':  data.get('custom_notes', ''),
     }
 
     session_id = str(uuid.uuid4())
@@ -135,9 +136,14 @@ def process():
 
         frames = extract_frames(video_path)
         if not frames:
+            shutil.rmtree(out_dir, ignore_errors=True)
             return jsonify({'error': 'No frames extracted — video may be corrupt or codec unsupported'}), 422
 
         wall_frames  = select_frames(frames)
+        if not wall_frames:
+            shutil.rmtree(out_dir, ignore_errors=True)
+            return jsonify({'error': 'No usable frames found in video'}), 422
+
         wall_count   = len(wall_frames)
         preprocessed = preprocess_frames(wall_frames)
         detections   = detect_objects(preprocessed)
@@ -146,6 +152,8 @@ def process():
         fused        = fuse_features(img_features, detections, enc_prefs)
         prompt, neg  = generate_prompt(fused, preferences, detections)
         outputs      = generate_designs(preprocessed, prompt, neg, out_dir)
+        if not outputs:
+            raise RuntimeError('Design generator produced no output images')
 
         source_urls = []
         for i, frame in enumerate(wall_frames):
@@ -166,6 +174,7 @@ def process():
         })
 
     except Exception as e:
+        shutil.rmtree(out_dir, ignore_errors=True)
         log.error(traceback.format_exc())
         return jsonify({'error': str(e)}), 500
 
@@ -225,4 +234,4 @@ if __name__ == '__main__':
         return 5000
     port = free_port([5001, 5002, 8080, 8000, 5000])
     print(f"\n  Open -> http://localhost:{port}\n")
-    app.run(debug=True, host='0.0.0.0', port=port)
+    app.run(debug=True, use_reloader=False, host='0.0.0.0', port=port)
